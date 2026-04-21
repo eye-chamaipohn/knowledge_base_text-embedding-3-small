@@ -1,38 +1,117 @@
-import { env, pipeline } from "https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2";
+type PdfJsModule = typeof import("pdfjs-dist/build/pdf.min.mjs");
+type JSZipType = any;
+type StepDefinition = { id: string; label: string };
+type BusyStepStatus = "pending" | "active" | "done";
+type BusyStep = StepDefinition & { status: BusyStepStatus; detail: string };
+type BusyProgress = { current: number; total: number; label: string };
+type BusyState = {
+  active: boolean;
+  showOverlay: boolean;
+  label: string;
+  detail: string;
+  progress: BusyProgress | null;
+  steps: BusyStep[];
+};
+type KnowledgeBase = {
+  id: string;
+  name: string;
+  description?: string;
+  visibility?: string;
+  embedding_model?: string;
+  dimensions?: number;
+  metadata?: unknown;
+  [key: string]: any;
+};
+type AppState = {
+  bases: KnowledgeBase[];
+  selectedBaseId: string;
+  conversationId: string;
+  pendingRawFiles: File[];
+  jsZipPromise: Promise<JSZipType> | null;
+  pdfjsPromise: Promise<PdfJsModule> | null;
+  busy: BusyState;
+};
+type Elements = {
+  backendUrl: HTMLInputElement;
+  tenantId: HTMLInputElement;
+  token: HTMLTextAreaElement;
+  responseModel: HTMLInputElement;
+  maxChunks: HTMLInputElement;
+  scoreThreshold: HTMLInputElement;
+  checkAuth: HTMLButtonElement;
+  refreshKnowledge: HTMLButtonElement;
+  createKnowledge: HTMLButtonElement;
+  knowledgeName: HTMLInputElement;
+  knowledgeDescription: HTMLInputElement;
+  visibility: HTMLSelectElement;
+  divisionId: HTMLInputElement;
+  subDivisionId: HTMLInputElement;
+  shell: HTMLElement;
+  knowledgeList: HTMLElement;
+  selectedKnowledge: HTMLElement;
+  rawFile: HTMLInputElement;
+  uploadRaw: HTMLButtonElement;
+  uploadRawActions: HTMLElement;
+  rawSelectionList: HTMLElement;
+  rawSelectionSummary: HTMLElement;
+  jsonFile: HTMLInputElement;
+  startChat: HTMLButtonElement;
+  conversationId: HTMLInputElement;
+  activeKnowledge: HTMLInputElement;
+  question: HTMLTextAreaElement;
+  sendQuestion: HTMLButtonElement;
+  chatOutput: HTMLElement;
+  log: HTMLPreElement;
+  clearLog: HTMLButtonElement;
+  busyOverlay: HTMLElement;
+  busyTitle: HTMLElement;
+  busyDetail: HTMLElement;
+  busyProgress: HTMLElement;
+  busyProgressLabel: HTMLElement;
+  busyProgressValue: HTMLElement;
+  busyProgressBar: HTMLElement;
+  busySteps: HTMLElement;
+};
+type RunOptions = {
+  overlay?: boolean;
+  steps?: StepDefinition[];
+  detail?: string;
+};
+type ApiFetchOptions = RequestInit & {
+  headers?: Record<string, string>;
+};
+type ApiError = Error & {
+  status?: number;
+  data?: any;
+};
 
-const EMBEDDING_MODEL = "Xenova/bge-small-en-v1.5";
-const EMBEDDING_DIMENSIONS = 384;
+const EMBEDDING_MODEL = "text-embedding-3-small";
+const EMBEDDING_DIMENSIONS = 1536;
 const DEFAULT_CHUNK_SIZE = 1400;
 const DEFAULT_OVERLAP = 180;
 const MAX_RAW_UPLOAD_TOTAL_BYTES = 8 * 1024 * 1024;
-const PDFJS_CDN_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs";
-const PDFJS_WORKER_CDN_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs";
-const JSZIP_CDN_URL = "https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm";
+const PDFJS_WORKER_URL = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
 const OFFICE_FILE_EXTENSIONS = new Set(["docx", "docm", "xlsx", "xlsm", "pptx", "pptm"]);
 const LEGACY_OFFICE_FILE_EXTENSIONS = new Set(["doc", "xls", "ppt"]);
-const LOAD_KB_STEPS = [{ id: "load", label: "Loading knowledge bases" }];
-const CREATE_KB_STEPS = [{ id: "create", label: "Creating knowledge base" }];
-const DELETE_KB_STEPS = [
+const LOAD_KB_STEPS: StepDefinition[] = [{ id: "load", label: "Loading knowledge bases" }];
+const CREATE_KB_STEPS: StepDefinition[] = [{ id: "create", label: "Creating knowledge base" }];
+const DELETE_KB_STEPS: StepDefinition[] = [
   { id: "delete", label: "Deleting knowledge base" },
   { id: "refresh", label: "Refreshing knowledge bases" },
 ];
-const RAW_FILE_STEPS = [
+const RAW_FILE_STEPS: StepDefinition[] = [
   { id: "extract", label: "Extracting content" },
   { id: "chunk", label: "Chunking text" },
-  { id: "embed", label: "Embedding chunks" },
   { id: "upload", label: "Uploading chunks" },
   { id: "refresh", label: "Refreshing knowledge bases" },
 ];
-const GENERATED_JSON_STEPS = [
+const GENERATED_JSON_STEPS: StepDefinition[] = [
   { id: "validate", label: "Validating JSON payload" },
   { id: "upload", label: "Uploading chunks" },
   { id: "refresh", label: "Refreshing knowledge bases" },
 ];
-const START_CHAT_STEPS = [{ id: "conversation", label: "Creating conversation" }];
-const SEND_QUESTION_STEPS = [
-  { id: "embed", label: "Embedding question" },
-  { id: "response", label: "Waiting for response" },
-];
+const START_CHAT_STEPS: StepDefinition[] = [{ id: "conversation", label: "Creating conversation" }];
+const SEND_QUESTION_STEPS: StepDefinition[] = [{ id: "response", label: "Waiting for response" }];
 const TEXT_FILE_EXTENSIONS = new Set([
   "txt", "text", "md", "markdown", "mdx", "rst",
   "json", "jsonl", "ndjson", "csv", "tsv",
@@ -50,12 +129,14 @@ const TEXT_FILE_EXTENSIONS = new Set([
   "tex", "log",
 ]);
 
-const state = {
+let els!: Elements;
+let isInitialized = false;
+
+const state: AppState = {
   bases: [],
   selectedBaseId: "",
   conversationId: "",
   pendingRawFiles: [],
-  extractorPromise: null,
   jsZipPromise: null,
   pdfjsPromise: null,
   busy: {
@@ -68,55 +149,72 @@ const state = {
   },
 };
 
-const $ = (id) => document.getElementById(id);
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T | null;
 
-const els = {
-  backendUrl: $("backendUrlInput"),
-  tenantId: $("tenantIdInput"),
-  token: $("tokenInput"),
-  responseModel: $("responseModelInput"),
-  maxChunks: $("maxChunksInput"),
-  scoreThreshold: $("scoreThresholdInput"),
-  checkAuth: $("checkAuthButton"),
-  refreshKnowledge: $("refreshKnowledgeButton"),
-  createKnowledge: $("createKnowledgeButton"),
-  knowledgeName: $("knowledgeNameInput"),
-  knowledgeDescription: $("knowledgeDescriptionInput"),
-  visibility: $("visibilityInput"),
-  divisionId: $("divisionIdInput"),
-  subDivisionId: $("subDivisionIdInput"),
-  shell: document.querySelector(".shell"),
-  knowledgeList: $("knowledgeList"),
-  selectedKnowledge: $("selectedKnowledge"),
-  rawFile: $("rawFileInput"),
-  uploadRaw: $("uploadRawButton"),
-  uploadRawActions: $("uploadRawActions"),
-  rawSelectionList: $("rawSelectionList"),
-  rawSelectionSummary: $("rawSelectionSummary"),
-  jsonFile: $("jsonFileInput"),
-  startChat: $("startChatButton"),
-  conversationId: $("conversationIdInput"),
-  activeKnowledge: $("activeKnowledgeInput"),
-  question: $("questionInput"),
-  sendQuestion: $("sendQuestionButton"),
-  chatOutput: $("chatOutput"),
-  log: $("logOutput"),
-  clearLog: $("clearLogButton"),
-  busyOverlay: $("busyOverlay"),
-  busyTitle: $("busyTitle"),
-  busyDetail: $("busyDetail"),
-  busyProgress: $("busyProgress"),
-  busyProgressLabel: $("busyProgressLabel"),
-  busyProgressValue: $("busyProgressValue"),
-  busyProgressBar: $("busyProgressBar"),
-  busySteps: $("busySteps"),
-};
+function requireElement<T extends HTMLElement>(id: string) {
+  const element = $<T>(id);
+  if (!element) throw new Error(`Missing required element #${id}.`);
+  return element;
+}
 
-loadSettings();
-bindEvents();
-render();
-renderBusyState();
-void initializeApp();
+function requireQuery<T extends Element>(selector: string) {
+  const element = document.querySelector(selector) as T | null;
+  if (!element) throw new Error(`Missing required element ${selector}.`);
+  return element;
+}
+
+export function initializeLocalKnowledgeApp() {
+  if (isInitialized) return;
+
+  els = {
+    backendUrl: requireElement<HTMLInputElement>("backendUrlInput"),
+    tenantId: requireElement<HTMLInputElement>("tenantIdInput"),
+    token: requireElement<HTMLTextAreaElement>("tokenInput"),
+    responseModel: requireElement<HTMLInputElement>("responseModelInput"),
+    maxChunks: requireElement<HTMLInputElement>("maxChunksInput"),
+    scoreThreshold: requireElement<HTMLInputElement>("scoreThresholdInput"),
+    checkAuth: requireElement<HTMLButtonElement>("checkAuthButton"),
+    refreshKnowledge: requireElement<HTMLButtonElement>("refreshKnowledgeButton"),
+    createKnowledge: requireElement<HTMLButtonElement>("createKnowledgeButton"),
+    knowledgeName: requireElement<HTMLInputElement>("knowledgeNameInput"),
+    knowledgeDescription: requireElement<HTMLInputElement>("knowledgeDescriptionInput"),
+    visibility: requireElement<HTMLSelectElement>("visibilityInput"),
+    divisionId: requireElement<HTMLInputElement>("divisionIdInput"),
+    subDivisionId: requireElement<HTMLInputElement>("subDivisionIdInput"),
+    shell: requireQuery<HTMLElement>(".shell"),
+    knowledgeList: requireElement<HTMLElement>("knowledgeList"),
+    selectedKnowledge: requireElement<HTMLElement>("selectedKnowledge"),
+    rawFile: requireElement<HTMLInputElement>("rawFileInput"),
+    uploadRaw: requireElement<HTMLButtonElement>("uploadRawButton"),
+    uploadRawActions: requireElement<HTMLElement>("uploadRawActions"),
+    rawSelectionList: requireElement<HTMLElement>("rawSelectionList"),
+    rawSelectionSummary: requireElement<HTMLElement>("rawSelectionSummary"),
+    jsonFile: requireElement<HTMLInputElement>("jsonFileInput"),
+    startChat: requireElement<HTMLButtonElement>("startChatButton"),
+    conversationId: requireElement<HTMLInputElement>("conversationIdInput"),
+    activeKnowledge: requireElement<HTMLInputElement>("activeKnowledgeInput"),
+    question: requireElement<HTMLTextAreaElement>("questionInput"),
+    sendQuestion: requireElement<HTMLButtonElement>("sendQuestionButton"),
+    chatOutput: requireElement<HTMLElement>("chatOutput"),
+    log: requireElement<HTMLPreElement>("logOutput"),
+    clearLog: requireElement<HTMLButtonElement>("clearLogButton"),
+    busyOverlay: requireElement<HTMLElement>("busyOverlay"),
+    busyTitle: requireElement<HTMLElement>("busyTitle"),
+    busyDetail: requireElement<HTMLElement>("busyDetail"),
+    busyProgress: requireElement<HTMLElement>("busyProgress"),
+    busyProgressLabel: requireElement<HTMLElement>("busyProgressLabel"),
+    busyProgressValue: requireElement<HTMLElement>("busyProgressValue"),
+    busyProgressBar: requireElement<HTMLElement>("busyProgressBar"),
+    busySteps: requireElement<HTMLElement>("busySteps"),
+  };
+
+  isInitialized = true;
+  loadSettings();
+  bindEvents();
+  render();
+  renderBusyState();
+  void initializeApp();
+}
 
 async function initializeApp() {
   if (!hasStoredConnectionSettings()) return;
@@ -156,7 +254,7 @@ function bindEvents() {
   });
 }
 
-async function run(label, fn, options = {}) {
+async function run(label: string, fn: () => Promise<void> | void, options: RunOptions = {}) {
   setBusy(true, { label, steps: options.steps || [] });
   log(`${label}...`);
   try {
@@ -169,11 +267,11 @@ async function run(label, fn, options = {}) {
   }
 }
 
-function cloneBusySteps(steps = []) {
-  return steps.map((step) => ({ ...step, status: "pending", detail: "" }));
+function cloneBusySteps(steps: StepDefinition[] = []) {
+  return steps.map((step) => ({ ...step, status: "pending" as BusyStepStatus, detail: "" }));
 }
 
-function setBusy(isBusy, options = {}) {
+function setBusy(isBusy: boolean, options: RunOptions & { label?: string } = {}) {
   const steps = cloneBusySteps(options.steps);
   if (steps[0]) steps[0].status = "active";
 
@@ -192,7 +290,7 @@ function setBusy(isBusy, options = {}) {
       label: "",
       detail: "",
       progress: null,
-      steps: [],
+      steps: [] as BusyStep[],
     };
 
   document.body.classList.toggle("is-busy", isBusy && state.busy.showOverlay);
@@ -206,7 +304,7 @@ function setBusy(isBusy, options = {}) {
   renderBusyState();
 }
 
-function setBusyStage(stepId, detail = "") {
+function setBusyStage(stepId: string, detail = "") {
   if (!state.busy.active) return;
 
   const index = state.busy.steps.findIndex((step) => step.id === stepId);
@@ -224,7 +322,7 @@ function setBusyStage(stepId, detail = "") {
   renderBusyState();
 }
 
-function setBusyDetail(detail) {
+function setBusyDetail(detail: string) {
   if (!state.busy.active || !detail) return;
   state.busy.detail = detail;
 
@@ -234,7 +332,7 @@ function setBusyDetail(detail) {
   renderBusyState();
 }
 
-function setBusyProgress(current, total, label = "") {
+function setBusyProgress(current: number, total: number, label = "") {
   if (!state.busy.active) return;
 
   const safeTotal = Number(total);
@@ -302,7 +400,7 @@ function renderBusyProgress() {
   els.busyProgressBar.style.width = `${percent}%`;
 }
 
-function busyStepMeta(step) {
+function busyStepMeta(step: BusyStep) {
   if (step.detail) return step.detail;
   if (step.status === "done") return "Completed";
   if (step.status === "active") return "In progress";
@@ -357,7 +455,7 @@ function tokenHeader() {
   return token.toLowerCase().startsWith("bearer ") ? token : `Bearer ${token}`;
 }
 
-async function apiFetch(path, options = {}) {
+async function apiFetch(path: string, options: ApiFetchOptions = {}): Promise<any> {
   saveSettings();
   const hasJsonBody = options.body !== undefined && !(options.body instanceof FormData);
   const headers = {
@@ -379,7 +477,7 @@ async function apiFetch(path, options = {}) {
 
   if (!response.ok) {
     const message = data?.message || data?.error || text || `${response.status} ${response.statusText}`;
-    const error = new Error(message);
+    const error = new Error(message) as ApiError;
     error.status = response.status;
     error.data = data;
     throw error;
@@ -393,7 +491,7 @@ async function checkAuth() {
   log(`Auth response: ${JSON.stringify(data)}`);
 }
 
-async function loadKnowledgeBases(options = {}) {
+async function loadKnowledgeBases(options: { skipBusyStage?: boolean } = {}) {
   if (!options.skipBusyStage) setBusyStage("load", "Fetching accessible knowledge bases");
   const data = await apiFetch(`/api/beta/knowledge_bases/list?tenant_id=${encodeURIComponent(tenantId())}`);
   state.bases = Array.isArray(data?.data) ? data.data : [];
@@ -482,11 +580,11 @@ async function deleteKnowledgeBaseRequest(id) {
   throw lastError || new Error("Unable to delete knowledge base.");
 }
 
-function shouldRetryDeleteRequest(error) {
+function shouldRetryDeleteRequest(error: ApiError | null | undefined) {
   return error?.status === 404 || error?.status === 405;
 }
 
-async function processRawFiles(files) {
+async function processRawFiles(files?: FileList | File[] | null) {
   const selected = selectedBase();
   if (!selected) throw new Error("Select or create a knowledge base first.");
 
@@ -518,10 +616,11 @@ async function processRawFiles(files) {
   setBusyStage("refresh", "Refreshing knowledge base details");
   setBusyProgress(fileList.length, fileList.length, "Refreshing knowledge base details");
   await loadKnowledgeBases({ skipBusyStage: true });
+  logKnowledgeSummary(selected.id, "Knowledge base summary after upload");
   render();
 }
 
-async function uploadGeneratedJsonFiles(files) {
+async function uploadGeneratedJsonFiles(files?: FileList | File[] | null) {
   const selected = selectedBase();
   if (!selected) throw new Error("Select or create a knowledge base first.");
 
@@ -547,6 +646,7 @@ async function uploadGeneratedJsonFiles(files) {
   log(`Uploaded ${inserted} chunks from JSON document.`);
   setBusyStage("refresh", "Refreshing knowledge base details");
   await loadKnowledgeBases({ skipBusyStage: true });
+  logKnowledgeSummary(selected.id, "Knowledge base summary after JSON upload");
 }
 
 async function startChat() {
@@ -557,13 +657,10 @@ async function startChat() {
   const body = {
     name: `Knowledge: ${selected.name}`,
     description: selected.description || "",
-    tools: [],
-    local_knowledge: {
-      knowledge_base_ids: [selected.id],
-      max_chunks: numberOrUndefined(els.maxChunks.value),
-      score_threshold: numberOrUndefined(els.scoreThreshold.value),
-    },
+    tools: buildConversationTools(selected),
+    local_knowledge: buildLocalKnowledge(selected),
   };
+  logConversationRequest(body);
 
   const data = await apiFetch(`/api/beta/openai/azure/responseAPI/conversations/create?tenant_id=${encodeURIComponent(tenantId())}&is_internal_data_tenant=false&is_public=false`, {
     method: "POST",
@@ -572,6 +669,7 @@ async function startChat() {
 
   state.conversationId = data?.id || data?.data?.id || "";
   els.conversationId.value = state.conversationId;
+  log(`Conversation created: ${state.conversationId || "no id returned"}`);
   render();
 }
 
@@ -585,20 +683,12 @@ async function sendQuestion() {
   const conversationId = els.conversationId.value.trim();
   if (!conversationId) throw new Error("Start chat first, or paste a conversation ID.");
 
-  log("Embedding question locally...");
-  setBusyStage("embed", "Embedding your question");
-  const query_embedding = await embedText(question);
-
   const body = {
-    input: { role: "user", type: "message", content: question },
+    input: buildUserInput(question),
     model: els.responseModel.value.trim() || "gpt-4.1",
-    local_knowledge: {
-      knowledge_base_ids: [selected.id],
-      query_embedding,
-      max_chunks: numberOrUndefined(els.maxChunks.value),
-      score_threshold: numberOrUndefined(els.scoreThreshold.value),
-    },
+    local_knowledge: buildLocalKnowledge(selected),
   };
+  logResponseRequest(body, conversationId);
 
   setBusyStage("response", "Sending question and waiting for the model response");
   const data = await apiFetch(`/api/beta/openai/azure/responseAPI/responses/conversations/${conversationId}/create?tenant_id=${encodeURIComponent(tenantId())}`, {
@@ -607,47 +697,37 @@ async function sendQuestion() {
   });
 
   const response = data?.data || data;
+  logResponseDetails(response);
   const answer = response?.output_text || extractOutputText(response) || JSON.stringify(response, null, 2);
+  if (looksLikeMissingKnowledgeAnswer(answer)) {
+    log("Warning: the model answered as if no knowledge-base context was retrieved. Check the selected KB id, reduce the score threshold, and verify the backend has finished indexing the uploaded chunks.", "warn");
+  }
   appendChat(question, answer);
   els.question.value = "";
 }
 
-async function buildUploadPayload(file, progress = {}) {
+async function buildUploadPayload(file: File, progress: { fileIndex: number; fileCount: number } = { fileIndex: 0, fileCount: 1 }) {
   const text = await readFileAsText(file);
   setBusyStage("chunk", `Chunking ${file.name}`);
   setBusyProgress(progress.fileIndex + 0.2, progress.fileCount, `Chunking ${file.name}`);
   const chunks = chunkText(text);
   if (chunks.length === 0) throw new Error(`No readable text found in ${file.name}.`);
-
-  setBusyStage("embed", `Embedding ${file.name}: 0/${chunks.length} chunks`);
-  setBusyProgress(progress.fileIndex + 0.28, progress.fileCount, `Embedding ${file.name}`);
-  const embeddedChunks = [];
-  for (let i = 0; i < chunks.length; i += 1) {
-    log(`Embedding ${file.name}: chunk ${i + 1}/${chunks.length}`);
-    setBusyStage("embed", `Embedding ${file.name}: chunk ${i + 1}/${chunks.length}${progress.fileCount > 1 ? ` | file ${progress.fileIndex + 1}/${progress.fileCount}` : ""}`);
-    setBusyProgress(
-      progress.fileIndex + 0.28 + (0.56 * ((i + 1) / chunks.length)),
-      progress.fileCount,
-      `Embedding ${file.name} (${i + 1}/${chunks.length})`
-    );
-    embeddedChunks.push({
-      id: `${file.name}#chunk-${i + 1}`,
-      text: chunks[i],
-      embedding: await embedText(chunks[i]),
-      metadata: {
-        filename: file.name,
-        file_type: file.type || "unknown",
-        chunk_index: i + 1,
-        chunk_count: chunks.length,
-        generated_in: "browser",
-      },
-    });
-  }
+  setBusyProgress(progress.fileIndex + 0.72, progress.fileCount, `Prepared ${chunks.length} chunks from ${file.name}`);
 
   return {
     embedding_model: EMBEDDING_MODEL,
     dimensions: EMBEDDING_DIMENSIONS,
-    chunks: embeddedChunks,
+    chunks: chunks.map((chunk, index) => ({
+      id: `${file.name}#chunk-${index + 1}`,
+      text: chunk,
+      metadata: {
+        filename: file.name,
+        file_type: file.type || "unknown",
+        chunk_index: index + 1,
+        chunk_count: chunks.length,
+        generated_in: "browser",
+      },
+    })),
   };
 }
 
@@ -689,7 +769,7 @@ async function readFileAsText(file) {
   throw new Error(`Unsupported raw file type for ${file.name}. Supported types include text/code files, .md, .txt, .json, .csv, .pdf, .docx, .xlsx, and .pptx.`);
 }
 
-function chunkText(text, chunkSize = DEFAULT_CHUNK_SIZE, overlap = DEFAULT_OVERLAP) {
+function chunkText(text: string, chunkSize = DEFAULT_CHUNK_SIZE, overlap = DEFAULT_OVERLAP) {
   const normalized = text.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   if (!normalized) return [];
 
@@ -721,31 +801,6 @@ function chunkText(text, chunkSize = DEFAULT_CHUNK_SIZE, overlap = DEFAULT_OVERL
 
   if (current) chunks.push(current);
   return chunks;
-}
-
-async function embedText(text) {
-  const extractor = await getExtractor();
-  const output = await extractor(text.trim(), { pooling: "mean", normalize: true });
-  const values = Array.from(output.data, Number);
-  if (values.length !== EMBEDDING_DIMENSIONS) {
-    throw new Error(`Unexpected embedding dimension ${values.length}; expected ${EMBEDDING_DIMENSIONS}.`);
-  }
-  return values;
-}
-
-async function getExtractor() {
-  if (!state.extractorPromise) {
-    env.allowLocalModels = false;
-    env.useBrowserCache = true;
-    state.extractorPromise = pipeline("feature-extraction", EMBEDDING_MODEL, {
-      quantized: true,
-      progress_callback: (event) => {
-        if (event?.status) log(`Model ${event.status}${event.file ? `: ${event.file}` : ""}`);
-      },
-    });
-  }
-
-  return state.extractorPromise;
 }
 
 function render() {
@@ -784,14 +839,14 @@ function render() {
       `).join("")
     : "No knowledge bases loaded.";
 
-  els.knowledgeList.querySelectorAll("[data-kb-id]").forEach((button) => {
+  els.knowledgeList.querySelectorAll<HTMLButtonElement>("[data-kb-id]").forEach((button) => {
     button.addEventListener("click", () => {
       state.selectedBaseId = button.dataset.kbId || "";
       render();
     });
   });
 
-  els.knowledgeList.querySelectorAll("[data-kb-delete-id]").forEach((button) => {
+  els.knowledgeList.querySelectorAll<HTMLButtonElement>("[data-kb-delete-id]").forEach((button) => {
     button.addEventListener("click", (event) => {
       event.stopPropagation();
       const id = button.dataset.kbDeleteId || "";
@@ -852,7 +907,7 @@ function handleRawFileSelection() {
   render();
 }
 
-function renderSelectedKnowledge(selected) {
+function renderSelectedKnowledge(selected: KnowledgeBase) {
   const metadata = normalizeKnowledgeMetadata(selected.metadata);
   const ingestedFiles = Array.isArray(metadata.ingested_files) ? metadata.ingested_files : [];
   const summary = metadata.ingestion_summary && typeof metadata.ingestion_summary === "object"
@@ -884,7 +939,7 @@ function renderSelectedKnowledge(selected) {
   `;
 }
 
-function renderIngestedFile(file) {
+function renderIngestedFile(file: any) {
   const filename = file?.filename || file?.file_key || "Unknown file";
   const fileType = file?.file_type || "unknown";
   const generatedIn = file?.generated_in || "unknown";
@@ -906,7 +961,7 @@ function renderIngestedFile(file) {
   `;
 }
 
-function normalizeKnowledgeMetadata(metadata) {
+function normalizeKnowledgeMetadata(metadata: any): any {
   if (!metadata) return {};
   let normalized = {};
   if (typeof metadata === "string") {
@@ -928,7 +983,7 @@ function normalizeKnowledgeMetadata(metadata) {
   return normalized;
 }
 
-function compareIsoDateDesc(a, b) {
+function compareIsoDateDesc(a: string, b: string) {
   const aTime = Date.parse(a || "");
   const bTime = Date.parse(b || "");
   if (Number.isNaN(aTime) && Number.isNaN(bTime)) return 0;
@@ -937,12 +992,12 @@ function compareIsoDateDesc(a, b) {
   return bTime - aTime;
 }
 
-function formatCount(value) {
+function formatCount(value: unknown) {
   const number = Number(value);
   return Number.isFinite(number) ? number.toLocaleString() : "0";
 }
 
-function formatBytes(value) {
+function formatBytes(value: unknown) {
   const number = Number(value);
   if (!Number.isFinite(number) || number <= 0) return "0 B";
 
@@ -953,23 +1008,39 @@ function formatBytes(value) {
   return `${scaled.toFixed(digits)} ${units[exponent]}`;
 }
 
-function formatTimestamp(value) {
-  const date = new Date(value);
+function formatTimestamp(value: unknown) {
+  const date = new Date(String(value ?? ""));
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
 }
 
-function selectedBase() {
+function selectedBase(): KnowledgeBase | null {
   return state.bases.find((item) => item.id === state.selectedBaseId) || null;
 }
 
-function validateUploadPayload(payload) {
+function validateUploadPayload(payload: any) {
   if (!payload || typeof payload !== "object") throw new Error("Invalid chunks JSON document.");
-  if (payload.embedding_model !== EMBEDDING_MODEL) throw new Error(`JSON embedding_model must be ${EMBEDDING_MODEL}.`);
-  if (payload.dimensions !== EMBEDDING_DIMENSIONS) throw new Error(`JSON dimensions must be ${EMBEDDING_DIMENSIONS}.`);
+  if (typeof payload.embedding_model !== "string" || !payload.embedding_model.trim()) {
+    throw new Error("JSON embedding_model is required.");
+  }
+  if (!Number.isInteger(payload.dimensions) || payload.dimensions <= 0) {
+    throw new Error("JSON dimensions must be a positive integer.");
+  }
   if (!Array.isArray(payload.chunks) || payload.chunks.length === 0) throw new Error("JSON chunks cannot be empty.");
+  payload.chunks.forEach((chunk, index) => {
+    if (!chunk || typeof chunk !== "object") throw new Error(`Chunk ${index + 1} must be an object.`);
+    if (typeof chunk.text !== "string" || !chunk.text.trim()) throw new Error(`Chunk ${index + 1} text is required.`);
+    if (chunk.embedding !== undefined) {
+      if (!Array.isArray(chunk.embedding) || chunk.embedding.some((value) => !Number.isFinite(value))) {
+        throw new Error(`Chunk ${index + 1} embedding must be an array of numbers when provided.`);
+      }
+      if (chunk.embedding.length !== payload.dimensions) {
+        throw new Error(`Chunk ${index + 1} embedding length must match dimensions (${payload.dimensions}).`);
+      }
+    }
+  });
 }
 
-function validateRawFileBatch(files) {
+function validateRawFileBatch(files: File[]) {
   const totalBytes = files.reduce((sum, file) => sum + Number(file?.size || 0), 0);
   if (totalBytes <= MAX_RAW_UPLOAD_TOTAL_BYTES) return;
 
@@ -980,7 +1051,7 @@ function validateRawFileBatch(files) {
   );
 }
 
-function jsonToText(value, prefix = "") {
+function jsonToText(value: any, prefix = "") {
   if (value === null || value === undefined) return "";
   if (["string", "number", "boolean"].includes(typeof value)) return `${prefix}${String(value)}`;
   if (Array.isArray(value)) {
@@ -992,7 +1063,7 @@ function jsonToText(value, prefix = "") {
   return "";
 }
 
-function csvToText(raw, isTsv = false) {
+function csvToText(raw: string, isTsv = false) {
   const lines = raw.split(/\r?\n/).filter((line) => line.trim());
   if (lines.length <= 1) return raw;
   const headers = splitDelimitedLine(lines[0], isTsv ? "\t" : ",");
@@ -1002,7 +1073,7 @@ function csvToText(raw, isTsv = false) {
   }).join("\n\n");
 }
 
-function splitDelimitedLine(line, delimiter = ",") {
+function splitDelimitedLine(line: string, delimiter = ",") {
   const cells = [];
   let current = "";
   let quoted = false;
@@ -1031,11 +1102,11 @@ function splitDelimitedLine(line, delimiter = ",") {
   return cells;
 }
 
-function fileExtension(name) {
+function fileExtension(name: string) {
   return name.includes(".") ? name.split(".").pop()?.toLowerCase() || "" : name.toLowerCase();
 }
 
-function isProbablyTextFile(file, ext) {
+function isProbablyTextFile(file: File, ext: string) {
   return TEXT_FILE_EXTENSIONS.has(ext)
     || file.type.startsWith("text/")
     || [
@@ -1047,7 +1118,7 @@ function isProbablyTextFile(file, ext) {
     ].includes(file.type);
 }
 
-async function readTextFile(file) {
+async function readTextFile(file: File) {
   const raw = await file.text();
   if (raw.includes("\u0000")) {
     throw new Error(`Could not decode ${file.name} as text.`);
@@ -1057,8 +1128,8 @@ async function readTextFile(file) {
 
 async function getPdfjs() {
   if (!state.pdfjsPromise) {
-    state.pdfjsPromise = import(PDFJS_CDN_URL).then((pdfjs) => {
-      pdfjs.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_CDN_URL;
+    state.pdfjsPromise = import("pdfjs-dist/build/pdf.min.mjs").then((pdfjs) => {
+      pdfjs.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
       return pdfjs;
     });
   }
@@ -1067,12 +1138,12 @@ async function getPdfjs() {
 
 async function getJsZip() {
   if (!state.jsZipPromise) {
-    state.jsZipPromise = import(JSZIP_CDN_URL).then((module) => module.default || module);
+    state.jsZipPromise = import("jszip").then((module) => (module as any).default || module);
   }
   return state.jsZipPromise;
 }
 
-async function extractPdfText(arrayBuffer) {
+async function extractPdfText(arrayBuffer: ArrayBuffer) {
   const pdfjs = await getPdfjs();
   const document = await pdfjs.getDocument({
     data: new Uint8Array(arrayBuffer),
@@ -1096,7 +1167,7 @@ async function extractPdfText(arrayBuffer) {
   return pages.join("\n\n");
 }
 
-async function extractOfficeText(file, ext) {
+async function extractOfficeText(file: File, ext: string) {
   const JSZip = await getJsZip();
   const zip = await JSZip.loadAsync(await file.arrayBuffer());
 
@@ -1107,7 +1178,7 @@ async function extractOfficeText(file, ext) {
   throw new Error(`Unsupported Office file type: .${ext}`);
 }
 
-async function extractDocxText(zip) {
+async function extractDocxText(zip: any) {
   const parts = zip.file(/^(word\/document|word\/header\d+|word\/footer\d+|word\/footnotes|word\/endnotes)\.xml$/i)
     .map((entry) => entry.name)
     .sort();
@@ -1122,7 +1193,7 @@ async function extractDocxText(zip) {
   return content.join("\n\n");
 }
 
-async function extractPptxText(zip) {
+async function extractPptxText(zip: any) {
   const slides = zip.file(/^ppt\/slides\/slide\d+\.xml$/i)
     .map((entry) => entry.name)
     .sort(compareNumberedPaths);
@@ -1137,7 +1208,7 @@ async function extractPptxText(zip) {
   return content.join("\n\n");
 }
 
-async function extractXlsxText(zip) {
+async function extractXlsxText(zip: any) {
   const sharedStrings = await extractSharedStrings(zip);
   const sheets = mergeSheets(await extractWorkbookSheets(zip), listWorksheetEntries(zip));
   const content = [];
@@ -1153,7 +1224,7 @@ async function extractXlsxText(zip) {
   return content.join("\n\n");
 }
 
-async function extractSharedStrings(zip) {
+async function extractSharedStrings(zip: any) {
   const entry = zip.file("xl/sharedStrings.xml");
   if (!entry) return [];
 
@@ -1161,7 +1232,7 @@ async function extractSharedStrings(zip) {
   return xmlElements(xml, "si").map((node) => extractInlineString(node));
 }
 
-async function extractWorkbookSheets(zip) {
+async function extractWorkbookSheets(zip: any) {
   const workbookEntry = zip.file("xl/workbook.xml");
   if (!workbookEntry) {
     return listWorksheetEntries(zip);
@@ -1184,7 +1255,7 @@ async function extractWorkbookSheets(zip) {
   });
 }
 
-function extractWorkbookRelations(xml) {
+function extractWorkbookRelations(xml: Document) {
   return new Map(
     xmlElements(xml, "Relationship").map((node) => [
       node.getAttribute("Id"),
@@ -1193,7 +1264,7 @@ function extractWorkbookRelations(xml) {
   );
 }
 
-function extractWordprocessingXmlText(xmlText) {
+function extractWordprocessingXmlText(xmlText: string) {
   const xml = parseXml(xmlText);
   return xmlElements(xml, "p")
     .map((paragraph) => extractWordParagraph(paragraph))
@@ -1201,7 +1272,7 @@ function extractWordprocessingXmlText(xmlText) {
     .join("\n\n");
 }
 
-function extractWordParagraph(paragraph) {
+function extractWordParagraph(paragraph: Element) {
   let text = "";
   for (const node of allDescendants(paragraph)) {
     if (node.localName === "t") text += node.textContent || "";
@@ -1211,7 +1282,7 @@ function extractWordParagraph(paragraph) {
   return text.trim();
 }
 
-function extractPresentationXmlText(xmlText) {
+function extractPresentationXmlText(xmlText: string) {
   const xml = parseXml(xmlText);
   return xmlElements(xml, "p")
     .map((paragraph) => {
@@ -1226,7 +1297,7 @@ function extractPresentationXmlText(xmlText) {
     .join("\n\n");
 }
 
-function extractWorksheetXmlText(xmlText, sharedStrings) {
+function extractWorksheetXmlText(xmlText: string, sharedStrings: string[]) {
   const xml = parseXml(xmlText);
   return xmlElements(xml, "row")
     .map((row) => {
@@ -1246,7 +1317,7 @@ function extractWorksheetXmlText(xmlText, sharedStrings) {
     .join("\n\n");
 }
 
-function extractWorksheetCellValue(cell, sharedStrings) {
+function extractWorksheetCellValue(cell: Element, sharedStrings: string[]) {
   const type = cell.getAttribute("t") || "";
 
   if (type === "inlineStr") {
@@ -1268,35 +1339,35 @@ function extractWorksheetCellValue(cell, sharedStrings) {
   return rawValue;
 }
 
-function extractInlineString(node) {
+function extractInlineString(node: Element) {
   return xmlElements(node, "t")
     .map((item) => item.textContent || "")
     .join("")
     .trim();
 }
 
-function parseXml(xmlText) {
+function parseXml(xmlText: string) {
   return new DOMParser().parseFromString(xmlText, "application/xml");
 }
 
-function xmlElements(root, localName) {
+function xmlElements(root: Document | Element, localName: string): Element[] {
   return Array.from(root.getElementsByTagNameNS("*", localName));
 }
 
-function compareNumberedPaths(a, b) {
+function compareNumberedPaths(a: string, b: string) {
   return extractTrailingNumber(a) - extractTrailingNumber(b) || a.localeCompare(b);
 }
 
-function extractTrailingNumber(value) {
+function extractTrailingNumber(value: string) {
   const match = value.match(/(\d+)(?=\.xml$)/i);
   return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
 }
 
-function allDescendants(element) {
+function allDescendants(element: Element): Element[] {
   return Array.from(element.getElementsByTagName("*"));
 }
 
-function listWorksheetEntries(zip) {
+function listWorksheetEntries(zip: any) {
   return zip.file(/^xl\/worksheets\/[^/]+\.xml$/i)
     .map((entry, index) => ({
       name: entry.name.split("/").pop()?.replace(/\.xml$/i, "") || `Sheet ${index + 1}`,
@@ -1305,7 +1376,7 @@ function listWorksheetEntries(zip) {
     .sort((a, b) => compareNumberedPaths(a.path, b.path));
 }
 
-function mergeSheets(primarySheets, fallbackSheets) {
+function mergeSheets(primarySheets: Array<{ name: string; path: string }>, fallbackSheets: Array<{ name: string; path: string }>) {
   const merged = [];
   const seenPaths = new Set();
 
@@ -1318,7 +1389,7 @@ function mergeSheets(primarySheets, fallbackSheets) {
   return merged;
 }
 
-function normalizeZipPath(value) {
+function normalizeZipPath(value: string) {
   const parts = [];
   for (const part of value.replace(/\\/g, "/").split("/")) {
     if (!part || part === ".") continue;
@@ -1331,14 +1402,101 @@ function normalizeZipPath(value) {
   return parts.join("/");
 }
 
-function resolveWorkbookTargetPath(target) {
+function resolveWorkbookTargetPath(target: string) {
   if (!target) return "";
   const normalized = normalizeZipPath(target);
   if (!normalized) return "";
   return normalized.startsWith("xl/") ? normalized : normalizeZipPath(`xl/${normalized}`);
 }
 
-function extractOutputText(response) {
+function buildLocalKnowledge(selected: KnowledgeBase) {
+  const localKnowledge: Record<string, any> = {
+    knowledge_base_ids: [selected.id],
+  };
+  const maxChunks = numberOrUndefined(els.maxChunks.value);
+  const scoreThreshold = numberOrUndefined(els.scoreThreshold.value);
+  if (maxChunks !== undefined) localKnowledge.max_chunks = maxChunks;
+  if (scoreThreshold !== undefined) localKnowledge.score_threshold = scoreThreshold;
+  return localKnowledge;
+}
+
+function buildConversationTools(selected: KnowledgeBase | null) {
+  if (selected?.id) return [];
+  return defaultConversationTools();
+}
+
+function defaultConversationTools() {
+  return [];
+}
+
+function buildUserInput(question: string) {
+  return {
+    role: "user",
+    type: "message",
+    content: question,
+  };
+}
+
+function logConversationRequest(body: any) {
+  const localKnowledge = body?.local_knowledge || {};
+  log(
+    `Conversation payload: kb_ids=${joinIds(localKnowledge.knowledge_base_ids)}`
+    + ` tools=${Array.isArray(body?.tools) ? body.tools.length : "invalid"}`
+    + ` max_chunks=${formatOptionalNumber(localKnowledge.max_chunks)}`
+    + ` score_threshold=${formatOptionalNumber(localKnowledge.score_threshold)}`
+  );
+}
+
+function logResponseRequest(body: any, conversationId: string) {
+  const localKnowledge = body?.local_knowledge || {};
+  log(
+    `Response payload: conversation_id=${conversationId}`
+    + ` model=${body?.model || "unknown"}`
+    + ` kb_ids=${joinIds(localKnowledge.knowledge_base_ids)}`
+    + ` max_chunks=${formatOptionalNumber(localKnowledge.max_chunks)}`
+    + ` score_threshold=${formatOptionalNumber(localKnowledge.score_threshold)}`
+    + ` question="${compactText(extractInputText(body?.input), 180)}"`
+  );
+}
+
+function logResponseDetails(response: any) {
+  const usage = response?.usage;
+  const outputCount = Array.isArray(response?.output) ? response.output.length : 0;
+  const annotations = collectOutputAnnotations(response);
+  log(
+    `Response result: status=${response?.status || "unknown"}`
+    + ` output_items=${outputCount}`
+    + (usage ? ` tokens=${usage.total_tokens ?? "?"} (in=${usage.input_tokens ?? "?"}, out=${usage.output_tokens ?? "?"})` : "")
+  );
+  if (annotations.length > 0) {
+    log(`Response annotations: ${annotations.slice(0, 5).join(", ")}`);
+  } else {
+    log("Response annotations: none");
+  }
+}
+
+function logKnowledgeSummary(baseId: string, label: string) {
+  const knowledgeBase = state.bases.find((item) => item.id === baseId);
+  if (!knowledgeBase) return;
+
+  const metadata = normalizeKnowledgeMetadata(knowledgeBase.metadata);
+  const summary = metadata?.ingestion_summary && typeof metadata.ingestion_summary === "object"
+    ? metadata.ingestion_summary
+    : null;
+  if (!summary) {
+    log(`${label}: no ingestion summary returned by backend yet.`);
+    return;
+  }
+
+  log(
+    `${label}: files=${formatCount(summary.total_unique_files)}`
+    + ` uploads=${formatCount(summary.total_upload_count)}`
+    + ` indexed_chunks=${formatCount(summary.total_stored_chunks)}`
+    + (summary.last_uploaded_at ? ` last_upload=${formatTimestamp(summary.last_uploaded_at)}` : "")
+  );
+}
+
+function extractOutputText(response: any) {
   if (!Array.isArray(response?.output)) return "";
   return response.output
     .flatMap((item) => Array.isArray(item?.content) ? item.content : [])
@@ -1347,7 +1505,7 @@ function extractOutputText(response) {
     .join("\n");
 }
 
-function appendChat(question, answer) {
+function appendChat(question: string, answer: string) {
   const block = document.createElement("div");
   block.innerHTML = `
     <p><strong>You:</strong> ${escapeHtml(question)}</p>
@@ -1357,25 +1515,69 @@ function appendChat(question, answer) {
   els.chatOutput.prepend(block);
 }
 
-function numberOrUndefined(value) {
+function numberOrUndefined(value: string) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-function safeBaseName(name) {
-  return name.replace(/\.[^.]+$/, "").replace(/[^a-z0-9-_]+/gi, "-").replace(/^-+|-+$/g, "") || "local-knowledge";
+function extractInputText(input: any): string {
+  if (typeof input === "string") return input;
+  if (typeof input?.content === "string") return input.content;
+  const items = Array.isArray(input) ? input : [input];
+
+  return items
+    .flatMap((item) => Array.isArray(item?.content) ? item.content : [item?.content])
+    .map((content) => {
+      if (typeof content === "string") return content;
+      if (content?.type === "input_text" && typeof content.text === "string") return content.text;
+      return "";
+    })
+    .filter(Boolean)
+    .join("\n");
 }
 
-function log(message, level = "info") {
+function collectOutputAnnotations(response: any) {
+  if (!Array.isArray(response?.output)) return [];
+
+  return response.output
+    .flatMap((item) => Array.isArray(item?.content) ? item.content : [])
+    .flatMap((content) => Array.isArray(content?.annotations) ? content.annotations : [])
+    .map((annotation) => annotation?.type || "unknown");
+}
+
+function looksLikeMissingKnowledgeAnswer(answer: string) {
+  const normalized = answer.toLowerCase();
+  return normalized.includes("upload or paste")
+    || normalized.includes("provide the content")
+    || normalized.includes("contents of the knowledge base")
+    || normalized.includes("knowledge base (kb)");
+}
+
+function compactText(value: string, maxLength = 120) {
+  const singleLine = value.replace(/\s+/g, " ").trim();
+  if (singleLine.length <= maxLength) return singleLine;
+  return `${singleLine.slice(0, Math.max(0, maxLength - 3))}...`;
+}
+
+function formatOptionalNumber(value: unknown) {
+  return value === undefined || value === null || value === "" ? "default" : String(value);
+}
+
+function joinIds(value: unknown) {
+  return Array.isArray(value) && value.length > 0 ? value.join(",") : "none";
+}
+
+function log(message: string, level = "info") {
   const timestamp = new Date().toLocaleTimeString();
   const line = `[${timestamp}] ${message}`;
   els.log.textContent += `${line}\n`;
   els.log.scrollTop = els.log.scrollHeight;
   if (state.busy.active) setBusyDetail(message);
   if (level === "error") console.error(message);
+  if (level === "warn") console.warn(message);
 }
 
-function escapeHtml(value) {
+function escapeHtml(value: unknown) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
