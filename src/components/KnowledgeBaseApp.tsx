@@ -1,12 +1,31 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { initializeLocalKnowledgeApp } from "../lib/localKnowledgeApp";
 
+type Theme = "light" | "dark";
+
 export function KnowledgeBaseApp() {
+  const [theme, setTheme] = useState<Theme | null>(null);
+
   useEffect(() => {
     initializeLocalKnowledgeApp();
   }, []);
+
+  useEffect(() => {
+    const storedTheme = localStorage.getItem("lk.theme");
+    const preferredTheme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    setTheme(storedTheme === "dark" || storedTheme === "light" ? storedTheme : preferredTheme);
+  }, []);
+
+  useEffect(() => {
+    if (!theme) return;
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("lk.theme", theme);
+  }, [theme]);
+
+  const currentTheme = theme || "light";
+  const nextTheme = currentTheme === "dark" ? "light" : "dark";
 
   return (
     <>
@@ -20,9 +39,19 @@ export function KnowledgeBaseApp() {
               document, then chat with retrieved context.
             </p>
           </div>
-          <div className="model-pill">
-            <span>Embedding</span>
-            <strong>text-embedding-3-small</strong>
+          <div className="topbar-actions">
+            <button
+              className="secondary theme-toggle"
+              type="button"
+              onClick={() => setTheme(nextTheme)}
+              aria-label={`Switch to ${nextTheme} theme`}
+            >
+              {currentTheme === "dark" ? "Light" : "Dark"}
+            </button>
+            <div className="model-pill">
+              <span>Embedding</span>
+              <strong>text-embedding-3-small</strong>
+            </div>
           </div>
         </header>
 
